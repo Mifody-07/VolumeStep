@@ -1,0 +1,348 @@
+﻿#Requires AutoHotkey v2.0
+#SingleInstance Force
+
+; ===== НАСТРОЙКИ =====
+HP_NAME := "UGREEN"   ; Часть имени наушников в списке устройств Windows. Нужна для фиксации аппаратного уровня
+VM_INPUT := "Voicemeeter Input (VB-Audio Voicemeeter VAIO)"
+HP_MIN := 6           ; Ниже 6% на этих наушниках нет звука
+DB_MIN := -42         ; Усиление шины A при виртуальной громкости 1, дБ
+DB_MAX := 0           ; Усиление шины A при виртуальной громкости 100, дБ
+DB_FLOOR := -60       ; Усиление при громкости 0 (перед отключением звука), дБ
+CURVE := 1.0          ; 1.0 = равномерно в дБ. Меньше 1 = быстрее падает у верха шкалы. Больше 1 = быстрее падает у низа
+KEY_STEP := 1         ; Шаг клавиш громкости, %
+BIG_JUMP := 12        ; Скачок уровня наушников больше этого значения = внешнее событие (смартфон, переподключение)
+BUS_LIST := [0, 1]    ; Шины Voicemeeter: 0 = A, 1 = B. B у вас не используется, поэтому меняются обе
+FADE_STEP := 0.7      ; Скорость плавного изменения: дБ за один шаг таймера (15 мс)
+VM_DIR := "C:\Program Files (x86)\VB\Voicemeeter"   ; Папка Voicemeeter
+STATE_FILE := A_ScriptDir "\state.ini"
+; =====================
+
+savedH := IniRead(STATE_FILE, "state", "hardware", "50")
+H := IsInteger(savedH) && savedH >= HP_MIN && savedH <= 100 ? Integer(savedH) : 50
+pendingH := 0
+TraySetIcon A_WinDir "\System32\SndVol.exe", 1
+A_IconTip := "VolumeStep - громкость через Voicemeeter"
+A_TrayMenu.Delete()
+A_TrayMenu.Add("Показать громкость", ShowCurrentVolume)
+A_TrayMenu.Default := "Показать громкость"
+A_TrayMenu.ClickCount := 1
+A_TrayMenu.Add(HardwareCaption(H), ShowHardwareSettings)
+A_TrayMenu.Add()
+A_TrayMenu.Add("Перезапустить", (*) => Reload())
+A_TrayMenu.Add("Выход", (*) => ExitApp())
+
+osd := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000020")
+osd.BackColor := "202020"
+osd.SetFont("s14 cWhite", "Segoe UI")
+label := osd.Add("Text", "w170 Center")
+osd.Show("Hide AutoSize")
+
+; --- Voicemeeter Remote API ---
+hMod := DllCall("LoadLibrary", "Str", VM_DIR "\VoicemeeterRemote64.dll", "Ptr")
+if !hMod {
+    MsgBox "Не найден файл VoicemeeterRemote64.dll в папке:`n" VM_DIR "`n`nПроверьте настройку VM_DIR.", "VolumeStep"
+    ExitApp
+}
+pLogin := DllCall("GetProcAddress", "Ptr", hMod, "AStr", "VBVMR_Login", "Ptr")
+pLogout := DllCall("GetProcAddress", "Ptr", hMod, "AStr", "VBVMR_Logout", "Ptr")
+pSetF := DllCall("GetProcAddress", "Ptr", hMod, "AStr", "VBVMR_SetParameterFloat", "Ptr")
+loggedIn := false
+vmRetryAt := 0
+OnExit(ExitHandler)
+
+; Виртуальная громкость V (0-100). Хранится в файле состояния.
+try
+    V := Max(0, Min(100, Integer(IniRead(STATE_FILE, "state", "volume", 20))))
+catch
+    V := 20
+sliderMuted := IniRead(STATE_FILE, "state", "mute", "0") = "1"
+sliderReady := false
+
+lastSet := 0
+lastSync := 0
+curDb := VolToDb(V)      ; Текущее усиление, которое сейчас стоит в Voicemeeter
+vmMuted := (V = 0 || sliderMuted)
+
+try {
+    SoundGetVolume(, HP_NAME)
+} catch {
+    TrayTip "Не найдено устройство воспроизведения с именем «" HP_NAME "». Проверьте настройку HP_NAME.", "VolumeStep"
+}
+
+HpSet()
+WriteSlider()
+SyncVoicemeeter()
+SetTimer ReadSlider, 80
+SetTimer FadeTick, 15
+SetTimer CheckWindowsVolume, 80
+
+HardwareCaption(level) {
+    return "Аппаратный максимум: " level "%..."
+}
+
+ShowHardwareSettings(*) {
+    static dialog := 0
+    if !dialog {
+        dialog := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", "VolumeStep - UGREEN")
+        dialog.SetFont("s10", "Segoe UI")
+        dialog.AddText("w340", "Аппаратная громкость наушников при 100% в Windows:")
+        dialog.AddText("vPercent w340 Center", "")
+        bar := dialog.AddSlider("vLimit w340 Range" HP_MIN "-100 TickInterval10 ToolTip", H)
+        bar.OnEvent("Change", (ctrl, *) => dialog["Percent"].Text := ctrl.Value "%")
+        dialog.AddText("w340", "Чем выше максимум, тем громче звук на всей шкале.")
+        dialog.AddButton("Default w120", "Применить").OnEvent("Click", ApplyHardware)
+        dialog.AddButton("x+10 w100", "Отмена").OnEvent("Click", (*) => dialog.Hide())
+        dialog.OnEvent("Escape", (*) => dialog.Hide())
+    }
+    dialog["Limit"].Value := H
+    dialog["Percent"].Text := H "%"
+    dialog.Show("AutoSize Center")
+    dialog["Limit"].Focus()
+}
+
+ApplyHardware(btn, *) {
+    global pendingH
+    Critical
+    level := btn.Gui["Limit"].Value
+    btn.Gui.Hide()
+    if (level = H)
+        return
+    try IniWrite level, STATE_FILE, "state", "hardware"
+    catch {
+        TrayTip "Не удалось сохранить аппаратный уровень.", "VolumeStep"
+        return
+    }
+    pendingH := level
+    A_TrayMenu.Disable(HardwareCaption(H))
+}
+
+Clamp(x) {
+    return Max(0, Min(100, x))
+}
+
+VolToDb(v) {
+    if (v <= 0)
+        return DB_FLOOR
+    t := (100 - v) / 99
+    return DB_MAX + (DB_MIN - DB_MAX) * (t ** CURVE)
+}
+
+ExitHandler(*) {
+    SaveState()
+    if loggedIn
+        DllCall(pLogout, "Int")
+}
+
+; Записать параметр в Voicemeeter. При ошибке повторная попытка не раньше чем через 2 секунды.
+SetVm(name, value) {
+    global loggedIn, vmRetryAt
+    if (A_TickCount < vmRetryAt)
+        return false
+    if !loggedIn {
+        r := DllCall(pLogin, "Int")
+        if (r != 0 && r != 1) {
+            vmRetryAt := A_TickCount + 2000
+            return false
+        }
+        loggedIn := true
+        if (r = 1)
+            try Run(VM_DIR "\voicemeeter.exe")
+    }
+    res := DllCall(pSetF, "AStr", name, "Float", value, "Int")
+    if (res != 0) {
+        DllCall(pLogout, "Int")
+        loggedIn := false
+        vmRetryAt := A_TickCount + 2000
+        return false
+    }
+    return true
+}
+
+ApplyGain(db) {
+    ok := true
+    for i in BUS_LIST {
+        if !SetVm("Bus[" i "].Gain", db)
+            ok := false
+    }
+    return ok
+}
+
+SetMute(flag) {
+    ok := true
+    for i in BUS_LIST {
+        if !SetVm("Bus[" i "].Mute", flag ? 1 : 0)
+            ok := false
+    }
+    return ok
+}
+
+; Передать в Voicemeeter текущее состояние. Вызывается при запуске и раз в 2 секунды.
+; Если Voicemeeter перезапустился и сбросил усиление, состояние вернётся.
+SyncVoicemeeter() {
+    global lastSync
+    lastSync := A_TickCount
+    ApplyGain(curDb)
+    SetMute(vmMuted)
+}
+
+; Плавное движение усиления к нужному значению. Отключение звука включается после затухания.
+FadeTick() {
+    global curDb, vmMuted, H, pendingH
+    wantMute := (V = 0 || sliderMuted)
+    want := (wantMute || pendingH) ? DB_FLOOR : VolToDb(V)
+
+    if (!wantMute && vmMuted) {
+        if SetMute(false)
+            vmMuted := false
+        else
+            return
+    }
+
+    diff := want - curDb
+    if (Abs(diff) > 0.01) {
+        nxt := curDb + (diff > 0 ? Min(FADE_STEP, diff) : Max(-FADE_STEP, diff))
+        if ApplyGain(nxt)
+            curDb := nxt
+        return
+    }
+
+    if pendingH {
+        Critical
+        A_TrayMenu.Rename(HardwareCaption(H), HardwareCaption(pendingH))
+        H := pendingH
+        pendingH := 0
+        HpSet()
+        A_TrayMenu.Enable(HardwareCaption(H))
+        return
+    }
+    if (wantMute && !vmMuted) {
+        if SetMute(true)
+            vmMuted := true
+        return
+    }
+
+    if (A_TickCount - lastSync > 2000)
+        SyncVoicemeeter()
+}
+
+; Закрепить аппаратный уровень наушников в Windows
+HpSet() {
+    global lastSet
+    try SoundSetVolume(H, , HP_NAME)
+    lastSet := A_TickCount
+}
+
+EnsureHardware() {
+    try {
+        if (Abs(SoundGetVolume(, HP_NAME) - H) > 0.6)
+            HpSet()
+    }
+}
+
+ScheduleSave() {
+    SetTimer SaveState, -500
+}
+
+SaveState() {
+    try IniWrite V, STATE_FILE, "state", "volume"
+    try IniWrite Integer(sliderMuted), STATE_FILE, "state", "mute"
+}
+
+; Ползунок виртуального входа Windows управляет шиной независимо от уровня UGREEN.
+WriteSlider() {
+    global sliderReady
+    try {
+        SoundSetVolume V, , VM_INPUT
+        SoundSetMute sliderMuted, , VM_INPUT
+        sliderReady := true
+    } catch {
+        sliderReady := false
+    }
+}
+
+ReadSlider() {
+    global V, sliderMuted, sliderReady
+    Critical
+    if !sliderReady {
+        WriteSlider()
+        return
+    }
+    try {
+        level := Round(SoundGetVolume(, VM_INPUT))
+        muted := SoundGetMute(, VM_INPUT)
+    } catch {
+        sliderReady := false
+        return
+    }
+    if (level = V && muted = sliderMuted)
+        return
+    V := level
+    sliderMuted := muted
+    ScheduleSave()
+}
+
+ChangeVolume(delta) {
+    global V, sliderMuted
+    Critical
+    ReadSlider()
+    V := Clamp(V + delta)
+    sliderMuted := false
+    WriteSlider()
+    EnsureHardware()
+    ScheduleSave()
+    ShowOsd(V)
+}
+
+; Кнопки наушников сдвигают уровень наушников в Windows от H.
+; Малый сдвиг задаёт только направление. ChangeVolume сам восстанавливает H.
+; Большой сдвиг = внешнее событие (смартфон, переподключение): тихо возвращаем H.
+CheckWindowsVolume() {
+    global lastSet
+    Critical
+    if pendingH
+        return
+    try
+        cur := SoundGetVolume(, HP_NAME)
+    catch
+        return
+    delta := cur - H
+    if (Abs(delta) < 0.6) {
+        ; Возврат на H подтверждён, можно принять следующее нажатие без паузы.
+        lastSet := 0
+        return
+    }
+    if (lastSet && A_TickCount - lastSet < 700)
+        return
+    if (Abs(delta) <= BIG_JUMP) {
+        ChangeVolume(delta > 0 ? KEY_STEP : -KEY_STEP)
+        return
+    }
+    HpSet()
+}
+
+ShowCurrentVolume(*) {
+    Critical
+    ShowOsd(V)
+}
+
+ShowOsd(level) {
+    label.Value := sliderMuted ? "Без звука" : "Громкость: " level
+    MonitorGetWorkArea MonitorGetPrimary(), &left, &top, &right, &bottom
+    WinGetPos , , &width, &height, osd.Hwnd
+    x := left + Max(0, (right - left - width) // 2)
+    ; Оставляем снизу место для системной панели яркости.
+    y := Max(top, bottom - height - Round(68 * A_ScreenDPI / 96))
+
+    ; HWND_TOPMOST; SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW.
+    if !DllCall("SetWindowPos", "Ptr", osd.Hwnd, "Ptr", -1,
+        "Int", x, "Int", y, "Int", 0, "Int", 0, "UInt", 0x51)
+        throw OSError()
+    SetTimer HideOsd, -1200
+}
+
+HideOsd() {
+    osd.Hide()
+}
+
+Volume_Up::ChangeVolume(KEY_STEP)
+Volume_Down::ChangeVolume(-KEY_STEP)
