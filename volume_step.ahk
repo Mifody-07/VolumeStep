@@ -2,7 +2,7 @@
 #SingleInstance Force
 
 ; ===== НАСТРОЙКИ =====
-HP_NAME := "UGREEN"   ; Часть имени наушников в списке устройств Windows. Нужна для фиксации аппаратного уровня
+HP_NAME := "UGREEN"   ; Полное имя из первой строки на вкладке «Воспроизведение» в Windows
 VM_INPUT := "Voicemeeter Input (VB-Audio Voicemeeter VAIO)"
 HP_MIN := 6           ; Ниже 6% на этих наушниках нет звука
 DB_MIN := -42         ; Усиление шины A при виртуальной громкости 1, дБ
@@ -17,7 +17,8 @@ VM_DIR := "C:\Program Files (x86)\VB\Voicemeeter"   ; Папка Voicemeeter
 STATE_FILE := A_ScriptDir "\state.ini"
 ; =====================
 
-savedH := IniRead(STATE_FILE, "state", "hardware", "50")
+; В старых state.ini отсутствие hardware означало 50%. Для новой установки сохраняем 100%.
+savedH := FileExist(STATE_FILE) ? IniRead(STATE_FILE, "state", "hardware", "50") : 100
 H := IsInteger(savedH) && savedH >= HP_MIN && savedH <= 100 ? Integer(savedH) : 50
 pendingH := 0
 TraySetIcon A_WinDir "\System32\SndVol.exe", 1
@@ -69,9 +70,9 @@ try {
     TrayTip "Не найдено устройство воспроизведения с именем «" HP_NAME "». Проверьте настройку HP_NAME.", "VolumeStep"
 }
 
-HpSet()
 WriteSlider()
 SyncVoicemeeter()
+HpSet()
 SetTimer ReadSlider, 80
 SetTimer FadeTick, 15
 SetTimer CheckWindowsVolume, 80
@@ -83,7 +84,7 @@ HardwareCaption(level) {
 ShowHardwareSettings(*) {
     static dialog := 0
     if !dialog {
-        dialog := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", "VolumeStep - UGREEN")
+        dialog := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", "VolumeStep - " HP_NAME)
         dialog.SetFont("s10", "Segoe UI")
         dialog.AddText("w340", "Аппаратная громкость наушников при 100% в Windows:")
         dialog.AddText("vPercent w340 Center", "")
@@ -244,6 +245,7 @@ ScheduleSave() {
 }
 
 SaveState() {
+    try IniWrite (pendingH ? pendingH : H), STATE_FILE, "state", "hardware"
     try IniWrite V, STATE_FILE, "state", "volume"
     try IniWrite Integer(sliderMuted), STATE_FILE, "state", "mute"
 }
