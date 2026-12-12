@@ -58,9 +58,7 @@ HP_NAME := "Наушники UGREEN"
 В **Voicemeeter → Menu** включите две настройки:
 
 - **System Tray** позволяет закрыть окно крестиком и оставить Voicemeeter работать в трее. Без этой галочки крестик завершает работу микшера, и звук через него перестаёт идти.
-- **Run on Windows Startup** запускает Voicemeeter при входе в Windows. Отдельный ярлык для него не нужен.
-
-Оставьте **Show App On Startup** выключенным, чтобы окно микшера не открывалось при входе в Windows.
+- **Run on Windows Startup** запускает Voicemeeter при входе в Windows.
 
 <img src="docs/startup.png" width="480" alt="Menu в Voicemeeter: включены System Tray и Run on Windows Startup, выключен Show App On Startup">
 
