@@ -14,11 +14,13 @@ VolumeStep позволяет регулировать громкость Blueto
 
 Подключите наушники и нажмите **A1** в правом верхнем углу Voicemeeter, рядом с **Hardware Out**.
 
+![Кнопка A1 в главном окне Voicemeeter Standard](docs/voicemeeter.png)
+
 1. Слева выберите **MME (Multimedia)**.
 2. Справа выберите **UGREEN (UGREEN HiTune Max5c)**. Если окно закрылось, снова нажмите **A1**.
 3. Внизу слева нажмите **Open Windows Sound**. Откроются настройки звука Windows.
 
-![Схема окна A1: выбор MME, наушников UGREEN и кнопки Open Windows Sound](docs/a1.svg)
+<img src="docs/a1.png" width="680" alt="Окно A1: выбор MME, наушников UGREEN и кнопки Open Windows Sound">
 
 ### 2. Направьте звук Windows в Voicemeeter
 
@@ -27,9 +29,9 @@ VolumeStep позволяет регулировать громкость Blueto
 1. Выберите **Voicemeeter Input (VB-Audio Voicemeeter VAIO)**.
 2. Нажмите **По умолчанию (Set Default)**, затем **ОК**.
 
-![Схема вкладки Playback: выбор Voicemeeter Input и кнопки Set Default](docs/playback.svg)
+<img src="docs/playback.png" width="480" alt="Вкладка Playback: Voicemeeter Input уже выбран по умолчанию, кнопка Set Default неактивна">
 
-На схеме показаны только два нужных устройства. Если у вас список длиннее, отключать остальные устройства необязательно. Оставьте включёнными и **UGREEN**, и **Voicemeeter Input**. Вкладку **Запись (Recording)** для регулировки громкости настраивать не нужно.
+На скриншоте **Voicemeeter Input** уже выбран по умолчанию, поэтому кнопка **Set Default** неактивна. Остальные устройства, кроме **UGREEN** и **Voicemeeter Input**, отключены. Если у вас список длиннее, отключать лишние устройства необязательно. Вкладку **Запись (Recording)** для регулировки громкости настраивать не нужно.
 
 ### 3. Запустите VolumeStep
 
