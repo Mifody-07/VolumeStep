@@ -8,11 +8,36 @@ VolumeStep позволяет регулировать громкость Blueto
 
 ## Установка
 
-1. Установите [AutoHotkey v2](https://www.autohotkey.com/) (64 бита) и [Voicemeeter Standard](https://vb-audio.com/Voicemeeter/) в стандартные папки. Перезагрузите Windows.
-2. Подключите наушники и откройте Voicemeeter. Для выхода **A1** выберите наушники. На UGREEN HiTune Max5c проверен вариант **MME: UGREEN**. На полосе виртуального входа включите кнопку **A**.
-3. Нажмите `Win + R`, введите `mmsys.cpl` и откройте вкладку **Воспроизведение**. Назначьте **Voicemeeter Input (VB-Audio Voicemeeter VAIO)** устройством по умолчанию и устройством связи по умолчанию.
-4. [Скачайте ZIP](https://github.com/Mifody-07/VolumeStep/archive/refs/heads/main.zip), распакуйте его в папку с правом записи и запустите `volume_step.ahk`. В трее появится значок VolumeStep.
-5. Включите музыку, установите ползунок Windows на 6% и клавишами ноутбука постепенно снизьте громкость до 1%. Проверьте, что звук становится тише с каждым нажатием и не пропадает.
+Установите [AutoHotkey v2](https://www.autohotkey.com/) (64 бита) и [Voicemeeter Standard](https://vb-audio.com/Voicemeeter/) в стандартные папки. Перезагрузите Windows.
+
+### 1. Выберите наушники в Voicemeeter
+
+Подключите наушники и нажмите **A1** в правом верхнем углу Voicemeeter, рядом с **Hardware Out**.
+
+1. Слева выберите **MME (Multimedia)**.
+2. Справа выберите **UGREEN (UGREEN HiTune Max5c)**. Если окно закрылось, снова нажмите **A1**.
+3. Внизу слева нажмите **Open Windows Sound**. Откроются настройки звука Windows.
+
+![Схема окна A1: выбор MME, наушников UGREEN и кнопки Open Windows Sound](docs/a1.svg)
+
+### 2. Направьте звук Windows в Voicemeeter
+
+На вкладке **Воспроизведение (Playback)** найдите **Voicemeeter Input**. Если рядом уже стоит зелёная галочка и написано **Default Device**, переходите к запуску скрипта.
+
+1. Выберите **Voicemeeter Input (VB-Audio Voicemeeter VAIO)**.
+2. Нажмите **По умолчанию (Set Default)**, затем **ОК**.
+
+![Схема вкладки Playback: выбор Voicemeeter Input и кнопки Set Default](docs/playback.svg)
+
+На схеме показаны только два нужных устройства. Если у вас список длиннее, отключать остальные устройства необязательно. Оставьте включёнными и **UGREEN**, и **Voicemeeter Input**. Вкладку **Запись (Recording)** для регулировки громкости настраивать не нужно.
+
+### 3. Запустите VolumeStep
+
+[Скачайте ZIP](https://github.com/Mifody-07/VolumeStep/archive/refs/heads/main.zip), распакуйте его в папку с правом записи и запустите `volume_step.ahk`. В трее появится значок VolumeStep.
+
+Включите музыку, установите ползунок Windows на 6% и клавишами ноутбука постепенно снизьте громкость до 1%. Проверьте, что звук становится тише с каждым нажатием и не пропадает.
+
+**Если звука нет:** проверьте, что в **A1** выбраны наушники, а на полосе **Virtual Input** круглая кнопка **A** слева от ползунка горит зелёным. Если она серая, нажмите её.
 
 ## Управление
 
