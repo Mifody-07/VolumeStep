@@ -28,6 +28,11 @@ A_TrayMenu.Add("Показать громкость", ShowCurrentVolume)
 A_TrayMenu.Default := "Показать громкость"
 A_TrayMenu.ClickCount := 1
 A_TrayMenu.Add(HardwareCaption(H), ShowHardwareSettings)
+STARTUP_LINK := A_Startup "\volume_step.lnk"
+STARTUP_ITEM := "Запускать при входе в Windows"
+A_TrayMenu.Add(STARTUP_ITEM, ToggleStartup)
+RefreshStartup()
+OnMessage(0x404, TrayNotification)  ; AHK_NOTIFYICON
 A_TrayMenu.Add()
 A_TrayMenu.Add("Перезапустить", (*) => Reload())
 A_TrayMenu.Add("Выход", (*) => ExitApp())
@@ -76,6 +81,45 @@ HpSet()
 SetTimer ReadSlider, 80
 SetTimer FadeTick, 15
 SetTimer CheckWindowsVolume, 80
+
+TrayNotification(wParam, lParam, *) {
+    if (lParam = 0x205 || lParam = 0x7B)  ; ПКМ или вызов контекстного меню
+        RefreshStartup()
+}
+
+IsStartupLink() {
+    if !FileExist(STARTUP_LINK)
+        return false
+    try {
+        FileGetShortcut STARTUP_LINK, &target, , &args
+        return target = A_ScriptFullPath
+            || (target = A_AhkPath && Trim(args, ' "') = A_ScriptFullPath)
+    } catch {
+        return false
+    }
+}
+
+RefreshStartup() {
+    if IsStartupLink()
+        A_TrayMenu.Check(STARTUP_ITEM)
+    else
+        A_TrayMenu.Uncheck(STARTUP_ITEM)
+}
+
+ToggleStartup(*) {
+    try {
+        if IsStartupLink()
+            FileDelete STARTUP_LINK
+        else if FileExist(STARTUP_LINK)
+            TrayTip "В автозагрузке уже есть другой ярлык volume_step.lnk. Проверьте его в shell:startup.", "VolumeStep"
+        else
+            FileCreateShortcut A_AhkPath, STARTUP_LINK, A_ScriptDir, '"' A_ScriptFullPath '"', "VolumeStep"
+    } catch as err {
+        TrayTip "Не удалось изменить автозагрузку: " err.Message, "VolumeStep"
+    } finally {
+        RefreshStartup()
+    }
+}
 
 HardwareCaption(level) {
     return "Аппаратный максимум: " level "%..."
