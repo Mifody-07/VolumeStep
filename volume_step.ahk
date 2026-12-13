@@ -67,7 +67,8 @@ sliderReady := false
 
 lastSet := 0
 hpOnline := false
-lastRestart := -30000
+restartCooldown := 5000
+lastRestart := -restartCooldown
 
 try {
     SoundGetVolume(, HP_NAME)
@@ -192,7 +193,7 @@ ConnectVm() {
     }
     RestoreMix()
     if hpOnline
-        SetTimer CheckOutput, -5000
+        ScheduleOutputCheck()
 }
 
 RestoreMix() {
@@ -205,7 +206,17 @@ RestoreMix() {
 
 PowerEvent(event, *) {
     if (event = 18)  ; PBT_APMRESUMEAUTOMATIC
-        SetTimer CheckOutput, -5000
+        ScheduleOutputCheck()
+}
+
+ScheduleOutputCheck(delay := 1000) {
+    ; Новое подключение отменяет подтверждение от предыдущего.
+    SetTimer ConfirmOutput, 0
+    SetTimer CheckOutput, -delay
+}
+
+ConfirmOutput() {
+    CheckOutput("confirm")
 }
 
 ; У MME есть активная сессия на устройстве даже во время паузы.
@@ -233,7 +244,7 @@ HasMixerSession(device, mixerPid) {
 }
 
 ; Проверяем только выбранный выход A1. Ошибка чтения не означает обрыв.
-CheckOutput(verify := false) {
+CheckOutput(stage := "first") {
     Critical
     pid := ProcessExist("voicemeeter.exe")
     if (!RECOVER_MME || !loggedIn || !hpOnline || !pid)
@@ -253,11 +264,15 @@ CheckOutput(verify := false) {
         return
     }
     A_IconTip := active ? "VolumeStep - громкость через Voicemeeter" : "VolumeStep - проверьте выход A1 в Voicemeeter"
-    if (active || verify)
+    if (active || stage = "verify")
         return
-    remaining := 30000 - (A_TickCount - lastRestart)
+    if (stage = "first") {
+        SetTimer ConfirmOutput, -500
+        return
+    }
+    remaining := restartCooldown - (A_TickCount - lastRestart)
     if (remaining > 0)
-        SetTimer CheckOutput, -remaining
+        SetTimer ConfirmOutput, -remaining
     else
         RestartEngine()
 }
@@ -268,15 +283,15 @@ RestartEngine() {
     if !SetVm("Command.Restart", 1)
         return
     lastRestart := A_TickCount
-    SetTimer CheckOutput, 0
-    SetTimer AfterRestart, -5000
+    ScheduleOutputCheck(0)
+    SetTimer AfterRestart, -1000
 }
 
 AfterRestart() {
     Critical
     if loggedIn {
         RestoreMix()
-        CheckOutput(true)
+        CheckOutput("verify")
     }
 }
 
@@ -435,13 +450,13 @@ CheckWindowsVolume() {
     catch {
         if hpOnline {
             hpOnline := false
-            SetTimer CheckOutput, 0
+            ScheduleOutputCheck(0)
         }
         return
     }
     if !hpOnline {
         hpOnline := true
-        SetTimer CheckOutput, -5000
+        ScheduleOutputCheck()
         HpSet()
         return
     }
