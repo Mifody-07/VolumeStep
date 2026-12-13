@@ -5,6 +5,7 @@
 HP_NAME := "UGREEN"   ; Полное имя из первой строки на вкладке «Воспроизведение» в Windows
 VM_INPUT := "Voicemeeter Input (VB-Audio Voicemeeter VAIO)"
 HP_MIN := 6           ; Ниже 6% на этих наушниках нет звука
+RECOVER_MME := true   ; Проверять наличие аудиосессии на выходе A1 (MME)
 DB_MIN := -42         ; Усиление шины A при виртуальной громкости 1, дБ
 DB_MAX := 0           ; Усиление шины A при виртуальной громкости 100, дБ
 DB_FLOOR := -60       ; Усиление при громкости 0 (перед отключением звука), дБ
@@ -34,7 +35,8 @@ A_TrayMenu.Add(STARTUP_ITEM, ToggleStartup)
 RefreshStartup()
 OnMessage(0x404, TrayNotification)  ; AHK_NOTIFYICON
 A_TrayMenu.Add()
-A_TrayMenu.Add("Перезапустить", (*) => Reload())
+A_TrayMenu.Add("Перезапустить аудиодвижок", (*) => RestartEngine())
+A_TrayMenu.Add("Перезапустить VolumeStep", (*) => Reload())
 A_TrayMenu.Add("Выход", (*) => ExitApp())
 
 osd := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000020")
@@ -64,9 +66,12 @@ sliderMuted := IniRead(STATE_FILE, "state", "mute", "0") = "1"
 sliderReady := false
 
 lastSet := 0
+hpOnline := false
+lastRestart := -30000
 
 try {
     SoundGetVolume(, HP_NAME)
+    hpOnline := true
 } catch {
     TrayTip "Не найдено устройство воспроизведения с именем «" HP_NAME "». Проверьте настройку HP_NAME.", "VolumeStep"
 }
@@ -77,6 +82,7 @@ HpSet()
 SetTimer ReadSlider, 80
 SetTimer FadeTick, 15
 SetTimer CheckWindowsVolume, 80
+OnMessage(0x218, PowerEvent)  ; WM_POWERBROADCAST
 
 TrayNotification(wParam, lParam, *) {
     if (lParam = 0x205 || lParam = 0x7B)  ; ПКМ или вызов контекстного меню
@@ -176,7 +182,7 @@ ExitHandler(*) {
 
 ; Voicemeeter запускается самостоятельно. Код 1 означает сеанс API без микшера.
 ConnectVm() {
-    global loggedIn, curDb, vmMuted
+    global loggedIn
     Critical
     result := DllCall(pLogin, "Int")
     loggedIn := (result >= 0)
@@ -184,11 +190,94 @@ ConnectVm() {
         RetryVm()
         return
     }
-    ; За время ожидания пользователь мог изменить громкость или выключить звук.
+    RestoreMix()
+    if hpOnline
+        SetTimer CheckOutput, -5000
+}
+
+RestoreMix() {
+    global curDb, vmMuted
     vmMuted := (V = 0 || sliderMuted)
     curDb := (vmMuted || pendingH) ? DB_FLOOR : VolToDb(V)
     if ApplyGain(curDb)
         SetMute(vmMuted)
+}
+
+PowerEvent(event, *) {
+    if (event = 18)  ; PBT_APMRESUMEAUTOMATIC
+        SetTimer CheckOutput, -5000
+}
+
+; У MME есть активная сессия на устройстве даже во время паузы.
+; Core Audio: IAudioSessionManager2 -> IAudioSessionEnumerator -> IAudioSessionControl2.
+HasMixerSession(device, mixerPid) {
+    ptr := SoundGetInterface("{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}", , device)
+    if !ptr
+        throw Error("Нет доступа к аудиосессиям")
+    manager := ComValue(13, ptr, 1)
+    ComCall(5, manager, "Ptr*", &enumPtr := 0)
+    sessions := ComValue(13, enumPtr, 1)
+    ComCall(3, sessions, "Int*", &count := 0)
+    loop count {
+        ComCall(4, sessions, "Int", A_Index - 1, "Ptr*", &item := 0)
+        session := ComValue(13, item, 1)
+        ComCall(3, session, "Int*", &state := 0)
+        if (state != 1)
+            continue
+        control := ComObjQuery(session, "{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}")
+        ComCall(14, control, "UInt*", &pid := 0)
+        if (pid = mixerPid)
+            return true
+    }
+    return false
+}
+
+; Проверяем только выбранный выход A1. Ошибка чтения не означает обрыв.
+CheckOutput(verify := false) {
+    Critical
+    pid := ProcessExist("voicemeeter.exe")
+    if (!RECOVER_MME || !loggedIn || !hpOnline || !pid)
+        return
+    try {
+        device := SoundGetName(, HP_NAME)
+        name := Buffer(2048, 0)
+        if DllCall(VM_DIR "\VoicemeeterRemote64.dll\VBVMR_IsParametersDirty", "Int") < 0
+            return
+        if DllCall(VM_DIR "\VoicemeeterRemote64.dll\VBVMR_GetParameterStringW",
+            "AStr", "Bus[0].Device.name", "Ptr", name, "Int") != 0
+            return
+        if (StrGet(name, "UTF-16") != device)
+            return
+        active := HasMixerSession(device, pid)
+    } catch {
+        return
+    }
+    A_IconTip := active ? "VolumeStep - громкость через Voicemeeter" : "VolumeStep - проверьте выход A1 в Voicemeeter"
+    if (active || verify)
+        return
+    remaining := 30000 - (A_TickCount - lastRestart)
+    if (remaining > 0)
+        SetTimer CheckOutput, -remaining
+    else
+        RestartEngine()
+}
+
+RestartEngine() {
+    global lastRestart
+    Critical
+    if !SetVm("Command.Restart", 1)
+        return
+    lastRestart := A_TickCount
+    SetTimer CheckOutput, 0
+    SetTimer AfterRestart, -5000
+}
+
+AfterRestart() {
+    Critical
+    if loggedIn {
+        RestoreMix()
+        CheckOutput(true)
+    }
 }
 
 RetryVm() {
@@ -337,14 +426,25 @@ ChangeVolume(delta) {
 ; Малый сдвиг задаёт только направление. ChangeVolume сам восстанавливает H.
 ; Большой сдвиг = внешнее событие (смартфон, переподключение): тихо возвращаем H.
 CheckWindowsVolume() {
-    global lastSet
+    global lastSet, hpOnline
     Critical
     if pendingH
         return
     try
         cur := SoundGetVolume(, HP_NAME)
-    catch
+    catch {
+        if hpOnline {
+            hpOnline := false
+            SetTimer CheckOutput, 0
+        }
         return
+    }
+    if !hpOnline {
+        hpOnline := true
+        SetTimer CheckOutput, -5000
+        HpSet()
+        return
+    }
     delta := cur - H
     if (Abs(delta) < 0.6) {
         ; Возврат на H подтверждён, можно принять следующее нажатие без паузы.
