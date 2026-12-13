@@ -53,7 +53,7 @@ pLogin := DllCall("GetProcAddress", "Ptr", hMod, "AStr", "VBVMR_Login", "Ptr")
 pLogout := DllCall("GetProcAddress", "Ptr", hMod, "AStr", "VBVMR_Logout", "Ptr")
 pSetF := DllCall("GetProcAddress", "Ptr", hMod, "AStr", "VBVMR_SetParameterFloat", "Ptr")
 loggedIn := false
-vmRetryAt := 0
+vmWaiting := false
 OnExit(ExitHandler)
 
 ; Виртуальная громкость V (0-100). Хранится в файле состояния.
@@ -76,7 +76,7 @@ try {
 }
 
 WriteSlider()
-SyncVoicemeeter()
+ConnectVm()
 HpSet()
 SetTimer ReadSlider, 80
 SetTimer FadeTick, 15
@@ -178,26 +178,49 @@ ExitHandler(*) {
         DllCall(pLogout, "Int")
 }
 
-; Записать параметр в Voicemeeter. При ошибке повторная попытка не раньше чем через 2 секунды.
-SetVm(name, value) {
-    global loggedIn, vmRetryAt
-    if (A_TickCount < vmRetryAt)
-        return false
-    if !loggedIn {
-        r := DllCall(pLogin, "Int")
-        if (r != 0 && r != 1) {
-            vmRetryAt := A_TickCount + 2000
-            return false
-        }
-        loggedIn := true
-        if (r = 1)
-            try Run(VM_DIR "\voicemeeter.exe")
+; Voicemeeter запускается самостоятельно. Код 1 означает сеанс API без микшера.
+ConnectVm() {
+    global loggedIn, vmWaiting, curDb, vmMuted
+    Critical
+    result := DllCall(pLogin, "Int")
+    loggedIn := (result >= 0)
+    if (result != 0) {
+        RetryVm()
+        return
     }
-    res := DllCall(pSetF, "AStr", name, "Float", value, "Int")
-    if (res != 0) {
+    ; За время ожидания пользователь мог изменить громкость или выключить звук.
+    vmMuted := (V = 0 || sliderMuted)
+    curDb := (vmMuted || pendingH) ? DB_FLOOR : VolToDb(V)
+    SyncVoicemeeter()
+    if loggedIn {
+        vmWaiting := false
+        SetTimer WarnVm, 0
+    }
+}
+
+RetryVm() {
+    global loggedIn, vmWaiting
+    if loggedIn {
         DllCall(pLogout, "Int")
         loggedIn := false
-        vmRetryAt := A_TickCount + 2000
+    }
+    if !vmWaiting {
+        vmWaiting := true
+        SetTimer WarnVm, -15000
+    }
+    SetTimer ConnectVm, -2000
+}
+
+WarnVm() {
+    if vmWaiting
+        TrayTip "Voicemeeter недоступен. Проверьте, запущен ли микшер. VolumeStep подключится автоматически.", "VolumeStep"
+}
+
+SetVm(name, value) {
+    if !loggedIn
+        return false
+    if DllCall(pSetF, "AStr", name, "Float", value, "Int") != 0 {
+        RetryVm()
         return false
     }
     return true
@@ -233,6 +256,8 @@ SyncVoicemeeter() {
 ; Плавное движение усиления к нужному значению. Отключение звука включается после затухания.
 FadeTick() {
     global curDb, vmMuted, H, pendingH
+    if !loggedIn
+        return
     wantMute := (V = 0 || sliderMuted)
     want := (wantMute || pendingH) ? DB_FLOOR : VolToDb(V)
 
