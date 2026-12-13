@@ -53,7 +53,6 @@ pLogin := DllCall("GetProcAddress", "Ptr", hMod, "AStr", "VBVMR_Login", "Ptr")
 pLogout := DllCall("GetProcAddress", "Ptr", hMod, "AStr", "VBVMR_Logout", "Ptr")
 pSetF := DllCall("GetProcAddress", "Ptr", hMod, "AStr", "VBVMR_SetParameterFloat", "Ptr")
 loggedIn := false
-vmWaiting := false
 OnExit(ExitHandler)
 
 ; Виртуальная громкость V (0-100). Хранится в файле состояния.
@@ -65,9 +64,6 @@ sliderMuted := IniRead(STATE_FILE, "state", "mute", "0") = "1"
 sliderReady := false
 
 lastSet := 0
-lastSync := 0
-curDb := VolToDb(V)      ; Текущее усиление, которое сейчас стоит в Voicemeeter
-vmMuted := (V = 0 || sliderMuted)
 
 try {
     SoundGetVolume(, HP_NAME)
@@ -180,7 +176,7 @@ ExitHandler(*) {
 
 ; Voicemeeter запускается самостоятельно. Код 1 означает сеанс API без микшера.
 ConnectVm() {
-    global loggedIn, vmWaiting, curDb, vmMuted
+    global loggedIn, curDb, vmMuted
     Critical
     result := DllCall(pLogin, "Int")
     loggedIn := (result >= 0)
@@ -191,29 +187,17 @@ ConnectVm() {
     ; За время ожидания пользователь мог изменить громкость или выключить звук.
     vmMuted := (V = 0 || sliderMuted)
     curDb := (vmMuted || pendingH) ? DB_FLOOR : VolToDb(V)
-    SyncVoicemeeter()
-    if loggedIn {
-        vmWaiting := false
-        SetTimer WarnVm, 0
-    }
+    if ApplyGain(curDb)
+        SetMute(vmMuted)
 }
 
 RetryVm() {
-    global loggedIn, vmWaiting
+    global loggedIn
     if loggedIn {
         DllCall(pLogout, "Int")
         loggedIn := false
     }
-    if !vmWaiting {
-        vmWaiting := true
-        SetTimer WarnVm, -15000
-    }
     SetTimer ConnectVm, -2000
-}
-
-WarnVm() {
-    if vmWaiting
-        TrayTip "Voicemeeter недоступен. Проверьте, запущен ли микшер. VolumeStep подключится автоматически.", "VolumeStep"
 }
 
 SetVm(name, value) {
@@ -227,30 +211,19 @@ SetVm(name, value) {
 }
 
 ApplyGain(db) {
-    ok := true
     for i in BUS_LIST {
         if !SetVm("Bus[" i "].Gain", db)
-            ok := false
+            return false
     }
-    return ok
+    return true
 }
 
 SetMute(flag) {
-    ok := true
     for i in BUS_LIST {
         if !SetVm("Bus[" i "].Mute", flag ? 1 : 0)
-            ok := false
+            return false
     }
-    return ok
-}
-
-; Передать в Voicemeeter текущее состояние. Вызывается при запуске и раз в 2 секунды.
-; Если Voicemeeter перезапустился и сбросил усиление, состояние вернётся.
-SyncVoicemeeter() {
-    global lastSync
-    lastSync := A_TickCount
-    ApplyGain(curDb)
-    SetMute(vmMuted)
+    return true
 }
 
 ; Плавное движение усиления к нужному значению. Отключение звука включается после затухания.
@@ -288,11 +261,7 @@ FadeTick() {
     if (wantMute && !vmMuted) {
         if SetMute(true)
             vmMuted := true
-        return
     }
-
-    if (A_TickCount - lastSync > 2000)
-        SyncVoicemeeter()
 }
 
 ; Закрепить аппаратный уровень наушников в Windows
