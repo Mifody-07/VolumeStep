@@ -1,4 +1,4 @@
-﻿#Requires AutoHotkey v2.0
+﻿#Requires AutoHotkey v2.0 64-bit
 #SingleInstance Force
 
 ; ===== НАСТРОЙКИ =====
@@ -55,6 +55,9 @@ pLogin := DllCall("GetProcAddress", "Ptr", hMod, "AStr", "VBVMR_Login", "Ptr")
 pLogout := DllCall("GetProcAddress", "Ptr", hMod, "AStr", "VBVMR_Logout", "Ptr")
 pSetF := DllCall("GetProcAddress", "Ptr", hMod, "AStr", "VBVMR_SetParameterFloat", "Ptr")
 loggedIn := false
+deviceEvents := AudioSink(0)
+sliderEvents := AudioSink(1)
+hpEvents := AudioSink(2)
 OnExit(ExitHandler)
 
 ; Виртуальная громкость V (0-100). Хранится в файле состояния.
@@ -80,10 +83,109 @@ try {
 WriteSlider()
 ConnectVm()
 HpSet()
-SetTimer ReadSlider, 80
-SetTimer FadeTick, 15
-SetTimer CheckWindowsVolume, 80
+OnMessage(0x8051, AudioEvent)
+WatchDevices()
 OnMessage(0x218, PowerEvent)  ; WM_POWERBROADCAST
+
+; Core Audio: IMMNotificationClient и IAudioEndpointVolumeCallback.
+; Три объекта живут до выхода. В обработчиках Windows только ставим
+; сообщение в очередь, все обращения к звуку выполняет основной поток.
+class AudioSink {
+    source := 0
+    __New(kind) {
+        this.kind := kind
+        this.iid := kind ? "{657804FA-D6AD-4496-8A60-352752AF4F89}" : "{7991EEC9-7E89-4D85-8390-6C703CEC60C0}"
+        this.table := Buffer(8 * A_PtrSize, 0)
+        this.mem := Buffer(32, 0)
+        this.ptr := this.mem.Ptr
+        NumPut("Ptr", this.table.Ptr, "UInt", kind, this.mem)
+        DllCall("ole32\CLSIDFromString", "WStr", this.iid, "Ptr", this.ptr + 16)
+        methods := [AudioQuery, AudioAddRef, AudioRelease]
+        if kind
+            methods.Push(AudioNotify)
+        else
+            methods.Push(AudioState, AudioNotify, AudioNotify, AudioDefault, AudioProperty)
+        for index, fn in methods
+            NumPut("Ptr", CallbackCreate(fn), this.table, (index - 1) * A_PtrSize)
+    }
+    Detach() {
+        if this.source {
+            try ComCall(this.kind ? 4 : 7, this.source, "Ptr", this.ptr)
+            this.source := 0
+        }
+    }
+    Attach(device := "") {
+        this.Detach()
+        try {
+            if this.kind {
+                addr := SoundGetInterface("{5CDF2C82-841E-4546-9722-0CF74078229A}", , device)
+                if !addr
+                    return false
+                obj := ComValue(13, addr, 1)
+            } else
+                obj := ComObject("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+            ComCall(this.kind ? 3 : 6, obj, "Ptr", this.ptr)
+            this.source := obj
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
+AudioQuery(self, iid, out) {
+    ; IUnknown или интерфейс конкретного приёмника.
+    if ((NumGet(iid, "Int64") = 0 && NumGet(iid, 8, "Int64") = 0x46000000000000C0)
+        || (NumGet(iid, "Int64") = NumGet(self, 16, "Int64")
+        && NumGet(iid, 8, "Int64") = NumGet(self, 24, "Int64"))) {
+        NumPut("Ptr", self, out)
+        AudioAddRef(self)
+        return 0
+    }
+    NumPut("Ptr", 0, out)
+    return 0x80004002
+}
+AudioAddRef(self) {
+    return 2 ; Статические приёмники принадлежат скрипту до выхода.
+}
+AudioRelease(self) {
+    return 1
+}
+AudioNotify(self, data) {
+    DllCall("PostMessageW", "Ptr", A_ScriptHwnd, "UInt", 0x8051, "UPtr", NumGet(self, 8, "UInt"), "Ptr", 0)
+    return 0
+}
+AudioState(self, id, state) {
+    return AudioNotify(self, id)
+}
+AudioDefault(self, flow, role, id) {
+    return 0
+}
+AudioProperty(self, id, key) {
+    return 0
+}
+
+AudioEvent(kind, *) {
+    if (kind = 0)
+        SetTimer WatchDevices, -30
+    else if (kind = 1)
+        SetTimer ReadSlider, -1
+    else
+        SetTimer CheckWindowsVolume, -1
+}
+
+WatchDevices() {
+    Critical
+    if !deviceEvents.source
+        deviceEvents.Attach()
+    sliderEvents.Attach(VM_INPUT)
+    hpEvents.Attach(HP_NAME)
+    ReadSlider()
+    CheckWindowsVolume()
+    ; Резервный опрос только при недоступности подписки.
+    if (!deviceEvents.source || !sliderEvents.source || (hpOnline && !hpEvents.source))
+        SetTimer WatchDevices, -2000
+}
 
 TrayNotification(wParam, lParam, *) {
     if (lParam = 0x205 || lParam = 0x7B)  ; ПКМ или вызов контекстного меню
@@ -161,6 +263,7 @@ ApplyHardware(btn, *) {
         return
     }
     pendingH := level
+    SetTimer FadeTick, 15
     A_TrayMenu.Disable(HardwareCaption(H))
 }
 
@@ -176,6 +279,9 @@ VolToDb(v) {
 }
 
 ExitHandler(*) {
+    deviceEvents.Detach()
+    hpEvents.Detach()
+    sliderEvents.Detach()
     SaveState()
     if loggedIn
         DllCall(pLogout, "Int")
@@ -202,11 +308,15 @@ RestoreMix() {
     curDb := (vmMuted || pendingH) ? DB_FLOOR : VolToDb(V)
     if ApplyGain(curDb)
         SetMute(vmMuted)
+    if pendingH
+        SetTimer FadeTick, 15
 }
 
 PowerEvent(event, *) {
-    if (event = 18)  ; PBT_APMRESUMEAUTOMATIC
+    if (event = 18) { ; PBT_APMRESUMEAUTOMATIC
+        SetTimer WatchDevices, -30
         ScheduleOutputCheck()
+    }
 }
 
 ScheduleOutputCheck(delay := 1000) {
@@ -267,7 +377,7 @@ CheckOutput(stage := "first") {
     if (active || stage = "verify")
         return
     if (stage = "first") {
-        SetTimer ConfirmOutput, -500
+        SetTimer ConfirmOutput, -200
         return
     }
     remaining := restartCooldown - (A_TickCount - lastRestart)
@@ -333,8 +443,11 @@ SetMute(flag) {
 ; Плавное движение усиления к нужному значению. Отключение звука включается после затухания.
 FadeTick() {
     global curDb, vmMuted, H, pendingH
-    if !loggedIn
+    Critical
+    if !loggedIn {
+        SetTimer FadeTick, 0
         return
+    }
     wantMute := (V = 0 || sliderMuted)
     want := (wantMute || pendingH) ? DB_FLOOR : VolToDb(V)
 
@@ -366,6 +479,7 @@ FadeTick() {
         if SetMute(true)
             vmMuted := true
     }
+    SetTimer FadeTick, 0
 }
 
 ; Закрепить аппаратный уровень наушников в Windows
@@ -422,6 +536,7 @@ ReadSlider() {
         return
     V := level
     sliderMuted := muted
+    SetTimer FadeTick, 15
     ScheduleSave()
 }
 
@@ -431,6 +546,7 @@ ChangeVolume(delta) {
     ReadSlider()
     V := Clamp(V + delta)
     sliderMuted := false
+    SetTimer FadeTick, 15
     WriteSlider()
     EnsureHardware()
     ScheduleSave()
@@ -456,8 +572,8 @@ CheckWindowsVolume() {
     }
     if !hpOnline {
         hpOnline := true
-        ScheduleOutputCheck()
         HpSet()
+        ScheduleOutputCheck(1)
         return
     }
     delta := cur - H
@@ -466,8 +582,10 @@ CheckWindowsVolume() {
         lastSet := 0
         return
     }
-    if (lastSet && A_TickCount - lastSet < 700)
+    if (lastSet && A_TickCount - lastSet < 700) {
+        SetTimer CheckWindowsVolume, -700
         return
+    }
     if (Abs(delta) <= BIG_JUMP) {
         ChangeVolume(delta > 0 ? KEY_STEP : -KEY_STEP)
         return
