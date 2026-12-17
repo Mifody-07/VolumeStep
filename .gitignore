@@ -2,3 +2,5 @@ state.ini
 *.bak
 *.zip
 backup-*/
+VolumeStep*.exe
+state.ini.tmp
