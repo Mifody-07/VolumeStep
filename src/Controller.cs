@@ -47,6 +47,7 @@ namespace VolumeStep
         readonly Settings settings;
         readonly Action display;
         readonly Action<string> status;
+        readonly Action recoverClient;
         readonly Stopwatch clock = Stopwatch.StartNew();
         readonly OutputGuard guard = new OutputGuard();
         readonly Timer health = new Timer { Interval = 1500 };
@@ -56,13 +57,15 @@ namespace VolumeStep
         long holdUntil, lastHardwareWrite = -1000;
         int mixerPid;
 
-        public Controller(IntPtr window, IMixer remote, Settings settings, Action display, Action<string> status)
+        public Controller(IntPtr window, IMixer remote, Settings settings, Action display,
+            Action<string> status, Action recoverClient)
         {
             audio = new CoreAudio(window);
             this.remote = remote;
             this.settings = settings;
             this.display = display;
             this.status = status;
+            this.recoverClient = recoverClient;
             mix = new Mix(remote, settings);
             health.Tick += delegate { Run(Health); };
             fade.Tick += delegate { Run(delegate { fade.Enabled = mix.Advance(SetHardware); }); };
@@ -164,6 +167,7 @@ namespace VolumeStep
         {
             if (refreshNeeded || audio.NeedsRetry) Refresh();
             else Connect();
+            if (mix.NeedsNewSession) recoverClient();
         }
 
         void Connect()
@@ -182,8 +186,8 @@ namespace VolumeStep
             if (!online)
             {
                 Log.Write("Mixer connected, PID " + pid);
-                if (mix.ChangingHardware) fade.Start();
-                else SetHardware(mix.Hardware);
+                if (mix.NeedsFade) fade.Start();
+                if (!mix.ChangingHardware) SetHardware(mix.Hardware);
                 if (!restarting) ScheduleOutput();
                 status("Громкость через Voicemeeter");
             }

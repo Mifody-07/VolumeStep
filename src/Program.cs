@@ -33,6 +33,7 @@ namespace VolumeStep
         static void Main(string[] args)
         {
             bool restart = false;
+            bool recovery = false;
             using (var single = new Mutex(false, @"Local\VolumeStep.CSharp.68cb3b2f"))
             {
                 try { if (!single.WaitOne(0)) return; }
@@ -48,11 +49,12 @@ namespace VolumeStep
                     if (LegacyRunning()) throw new InvalidOperationException("Сначала закройте VolumeStep на AutoHotkey через меню в трее.");
                     var settings = Settings.Load(Settings.StateFile);
                     using (var remote = new Remote())
-                    using (var window = new Tray(settings, remote))
+                    using (var window = new Tray(settings, remote, Array.IndexOf(args, "--recovered") >= 0))
                     {
                         window.Start(Array.IndexOf(args, "--use-live") >= 0);
                         Application.Run();
                         restart = window.RestartRequested;
+                        recovery = window.RecoveryRequested;
                     }
                 }
                 catch (Exception e)
@@ -62,7 +64,7 @@ namespace VolumeStep
                 }
                 finally { single.ReleaseMutex(); }
             }
-            if (restart) Process.Start(Application.ExecutablePath);
+            if (restart) Process.Start(Application.ExecutablePath, recovery ? "--recovered --use-live" : "");
         }
     }
 
@@ -78,8 +80,9 @@ namespace VolumeStep
         readonly ToolStripMenuItem startup, hardware;
         bool closed;
         public bool RestartRequested { get; private set; }
+        public bool RecoveryRequested { get; private set; }
 
-        public Tray(Settings settings, IMixer remote)
+        public Tray(Settings settings, IMixer remote, bool recovered)
         {
             this.settings = settings;
             Text = "VolumeStep";
@@ -111,7 +114,14 @@ namespace VolumeStep
             icon.MouseClick += delegate(object sender, MouseEventArgs e) {
                 if (e.Button == MouseButtons.Left) ShowLevel();
             };
-            controller = new Controller(Handle, remote, settings, ShowLevel, SetStatus);
+            // One fresh process preserves the SDK's single Login/Logout rule.
+            // Never start a chain of automatic relaunches if the driver stays broken.
+            controller = new Controller(Handle, remote, settings, ShowLevel, SetStatus, delegate {
+                if (recovered || RestartRequested) return;
+                Log.Write("Repeated mixer API failures; reopening VolumeStep with a fresh Remote session");
+                RecoveryRequested = RestartRequested = true;
+                Application.ExitThread();
+            });
         }
 
         ToolStripMenuItem Add(string text, Action action)

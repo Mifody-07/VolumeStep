@@ -13,10 +13,18 @@ namespace VolumeStep
             public bool Available = true;
             public readonly Dictionary<string, float> Parameters = new Dictionary<string, float>();
             public int Writes;
-            public bool Connected() { return Available; }
+            public MixerStatus Status = MixerStatus.Ready;
+            public string Rejected;
+            public int Syncs;
+            public MixerStatus Synchronize() { Syncs++; return Available ? Status : MixerStatus.Offline; }
+            public bool TryGetGain(out float gain)
+            {
+                Parameters.TryGetValue("Bus[0].Gain", out gain);
+                return Available && Status == MixerStatus.Ready;
+            }
             public bool Set(string name, float value)
             {
-                if (!Available) return false;
+                if (!Available || Status != MixerStatus.Ready || name == Rejected) return false;
                 Parameters[name] = value;
                 Writes++;
                 return true;
@@ -74,6 +82,44 @@ namespace VolumeStep
             Console.WriteLine("OK: gain, fades, hardware, mute, idle, mixer disconnect and restart");
         }
 
+        static void LateMixer()
+        {
+            var fake = new Fake { Status = MixerStatus.Offline };
+            var s = new Settings { Volume = 25 };
+            var mix = new Mix(fake, s);
+            for (int i = 0; i < 8; i++)
+                Expect(!mix.CheckConnection() && !mix.NeedsNewSession, "offline server triggered restart");
+            Expect(fake.Writes == 0, "write before parameter sync");
+            fake.Status = MixerStatus.ClientError;
+            for (int i = 0; i < 5; i++) mix.CheckConnection();
+            Expect(mix.NeedsNewSession && fake.Writes == 0, "broken sync treated as absent server");
+            fake.Status = MixerStatus.Offline;
+            Expect(!mix.CheckConnection() && !mix.NeedsNewSession, "offline must cancel client restart");
+            fake.Status = MixerStatus.Ready;
+            fake.Parameters["Bus[0].Gain"] = -31.8f;
+            fake.Rejected = "Bus[0].Gain";
+            for (int i = 0; i < 4; i++)
+                Expect(!mix.CheckConnection() && !mix.NeedsNewSession, "premature client restart");
+            Expect(!mix.CheckConnection() && mix.NeedsNewSession, "stale client not detected");
+            s.Volume = 56;
+            fake.Rejected = null;
+            Expect(mix.CheckConnection() && !mix.NeedsNewSession && mix.NeedsFade, "reconnect must fade");
+            Expect(fake.Parameters["Bus[0].Gain"] == -31.8f, "abrupt gain jump on recovery");
+            for (int i = 0; i < 100 && mix.Advance(delegate {}); i++) { }
+            Expect(Math.Abs(fake.Parameters["Bus[0].Gain"] - Mix.Db(56)) < .01 &&
+                fake.Parameters["Bus[0].Gain"] == fake.Parameters["Bus[1].Gain"], "latest volume lost");
+            fake.Rejected = "Bus[1].Gain";
+            s.Volume = 55;
+            Expect(!mix.Advance(delegate {}) && !mix.Online, "partial write considered successful");
+            fake.Rejected = null;
+            int previous = fake.Syncs;
+            Expect(mix.CheckConnection() && fake.Syncs > previous &&
+                fake.Parameters["Bus[0].Gain"] == fake.Parameters["Bus[1].Gain"], "partial write not repaired");
+            int writes = fake.Writes;
+            Expect(mix.CheckConnection() && fake.Writes == writes, "health check wrote to a healthy mixer");
+            Console.WriteLine("OK: delayed channel, rejected writes, safe reconnect, partial write repair");
+        }
+
         static void Recovery()
         {
             var g = new OutputGuard();
@@ -126,7 +172,10 @@ namespace VolumeStep
                     // Query the virtual endpoint as well so the session enumeration
                     // path is covered even when the Bluetooth device is unplugged.
                     audio.Slider.HasActiveSession(Process.GetCurrentProcess().Id);
-                    Expect(remote.Connected(), "mixer not connected");
+                    Expect(remote.Synchronize() == MixerStatus.Ready, "mixer not connected");
+                    float gain;
+                    Expect(remote.TryGetGain(out gain), "cannot read live gain");
+                    Console.WriteLine("Bus[0].Gain: " + gain);
                     string output = remote.Output();
                     if (audio.Headphones == null)
                         Console.WriteLine("UGREEN offline: skipping MME session check");
@@ -149,6 +198,7 @@ namespace VolumeStep
             try
             {
                 Fades();
+                LateMixer();
                 Recovery();
                 State();
                 if (Array.IndexOf(args, "--probe") >= 0) Probe();

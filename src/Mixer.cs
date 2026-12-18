@@ -5,9 +5,12 @@ using System.Threading;
 
 namespace VolumeStep
 {
+    enum MixerStatus { Offline, Ready, ClientError }
+
     interface IMixer
     {
-        bool Connected();
+        MixerStatus Synchronize();
+        bool TryGetGain(out float gain);
         bool Set(string parameter, float value);
         string Output();
     }
@@ -21,6 +24,8 @@ namespace VolumeStep
         [DllImport(Dll)] static extern int VBVMR_Logout();
         [DllImport(Dll)] static extern int VBVMR_GetVoicemeeterType(out int type);
         [DllImport(Dll)] static extern int VBVMR_IsParametersDirty();
+        [DllImport(Dll, ExactSpelling = true)]
+        static extern int VBVMR_GetParameterFloat([MarshalAs(UnmanagedType.LPStr)] string name, out float value);
         [DllImport(Dll, ExactSpelling = true, CharSet = CharSet.Unicode)]
         static extern int VBVMR_GetParameterStringW([MarshalAs(UnmanagedType.LPStr)] string name, [Out] StringBuilder value);
         [DllImport(Dll, ExactSpelling = true)]
@@ -41,11 +46,26 @@ namespace VolumeStep
                 throw new InvalidOperationException("Неверный поток или закрытый сеанс Voicemeeter.");
         }
 
-        public bool Connected()
+        public MixerStatus Synchronize()
         {
             CheckThread();
+            // A running process and a valid mixer type do not mean the Remote
+            // client's parameter channel is ready. Pump it before restoring
+            // the buses, even if the first write after Login failed.
+            int code = VBVMR_IsParametersDirty();
+            if (code == -2) return MixerStatus.Offline;
+            if (code < 0) return MixerStatus.ClientError;
             int type;
-            return VBVMR_GetVoicemeeterType(out type) == 0 && type > 0;
+            code = VBVMR_GetVoicemeeterType(out type);
+            if (code == -2 || (code == 0 && type == 0)) return MixerStatus.Offline;
+            return code == 0 && type > 0 ? MixerStatus.Ready : MixerStatus.ClientError;
+        }
+
+        public bool TryGetGain(out float gain)
+        {
+            CheckThread();
+            return VBVMR_GetParameterFloat("Bus[0].Gain", out gain) == 0 &&
+                gain >= -60 && gain <= 12;
         }
 
         public string Output()
@@ -81,6 +101,9 @@ namespace VolumeStep
         readonly Settings settings;
         float gain;
         bool muted;
+        int failedRestores;
+        public bool NeedsNewSession { get { return failedRestores >= 5; } }
+        public bool NeedsFade { get { return ChangingHardware || Math.Abs(Target - gain) > .01f; } }
         public bool Online { get; private set; }
         public bool ChangingHardware { get; private set; }
         public int Hardware { get; private set; }
@@ -110,17 +133,29 @@ namespace VolumeStep
 
         public bool CheckConnection()
         {
-            if (!remote.Connected()) Online = false;
-            else if (!Online)
+            MixerStatus status = remote.Synchronize();
+            if (status == MixerStatus.Offline) { Invalidate(); return false; }
+            if (status == MixerStatus.ClientError)
             {
-                gain = Target;
+                Online = false;
+                failedRestores++;
+                return false;
+            }
+            if (!Online)
+            {
+                // A stale slider can be much louder than the actual output.
+                // Attenuate immediately, but fade back up from the live gain.
+                float current;
+                if (!remote.TryGetGain(out current)) { failedRestores++; return false; }
+                gain = Math.Min(current, Target);
                 muted = WantMute;
                 Online = Write("Gain", gain) && Write("Mute", muted ? 1 : 0);
+                failedRestores = Online ? 0 : failedRestores + 1;
             }
             return Online;
         }
 
-        public void Invalidate() { Online = false; }
+        public void Invalidate() { Online = false; failedRestores = 0; }
 
         public bool Restart()
         {
